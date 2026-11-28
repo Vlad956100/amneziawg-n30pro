@@ -1,4 +1,4 @@
-# geovpn-stage1b-v4: сборка AmneziaWG для N30 Pro (PG33N30P), OpenWrt 25.12.6 mediatek/filogic.
+# geovpn-stage1b-v5: сборка AmneziaWG (+ luci-proto-amneziawg из того же коммита форка) для N30 Pro (PG33N30P), OpenWrt 25.12.6 mediatek/filogic.
 # Файл кладётся в репозиторий как .github/workflows/build-awg.yml. Запуск — вручную (Actions → Run workflow).
 # Сторонних actions нет: всё делается командами на раннере; результат публикуется через gh (GITHUB_TOKEN).
 # Исходники: модуль и утилиты — официальные репозитории amnezia-vpn, закреплены SHA коммитов;
@@ -98,7 +98,7 @@ jobs:
           git -C fork checkout --detach "$FORK_SHA"
           [ "$(git -C fork rev-parse HEAD)" = "$FORK_SHA" ] || { echo "SHA форка не совпал"; exit 1; }
           # Пакеты — прямо в sdk/package/<имя>, цели сборки: package/<имя>/compile
-          cp -r fork/kmod-amneziawg fork/amneziawg-tools sdk/package/
+          cp -r fork/kmod-amneziawg fork/amneziawg-tools fork/luci-proto-amneziawg sdk/package/
           cd sdk/package
           cp kmod-amneziawg/Makefile kmod.orig; cp amneziawg-tools/Makefile tools.orig
           sed -i -e "s/^PKG_VERSION:=.*/PKG_VERSION:=${KMOD_VER}/" -e "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=${KMOD_SHA}/" kmod-amneziawg/Makefile
@@ -110,7 +110,8 @@ jobs:
           echo "== изменения Makefile относительно форка:"; diff kmod.orig kmod-amneziawg/Makefile || true; diff tools.orig amneziawg-tools/Makefile || true
           rm kmod.orig tools.orig
           echo "== полный текст описаний пакетов (для аудита журнала):"
-          for f in kmod-amneziawg/Makefile amneziawg-tools/Makefile; do echo "----- $f"; cat "$f"; done
+          for f in kmod-amneziawg/Makefile amneziawg-tools/Makefile luci-proto-amneziawg/Makefile; do echo "----- $f"; cat "$f"; done
+          echo "----- файлы пакета LuCI:"; find luci-proto-amneziawg -type f | sort
           echo "----- файлы пакета утилит:"; find amneziawg-tools -type f | sort
           while IFS= read -r f; do echo "----- $f"; cat "$f"; done < <(find amneziawg-tools/files -type f | sort)
 
@@ -124,17 +125,25 @@ jobs:
           make defconfig
           make package/kmod-amneziawg/compile V=s -j"$(nproc)"
           make package/amneziawg-tools/compile V=s -j"$(nproc)"
+          make package/luci-proto-amneziawg/compile V=s -j"$(nproc)"
 
       - name: Проверка результата
         run: |
           cd sdk
           find bin -type f -name '*amneziawg*.apk' -exec cp {} ../out/ \;
           ls -l ../out
-          K=$(ls ../out/kmod-amneziawg*.apk); T=$(ls ../out/amneziawg-tools*.apk)
-          [ "$(echo "$K" | wc -l)" -eq 1 ] && [ "$(echo "$T" | wc -l)" -eq 1 ] || { echo "ожидалось по одному пакету"; exit 1; }
+          K=$(ls ../out/kmod-amneziawg*.apk); T=$(ls ../out/amneziawg-tools*.apk); L=$(ls ../out/luci-proto-amneziawg*.apk)
+          [ "$(echo "$K" | wc -l)" -eq 1 ] && [ "$(echo "$T" | wc -l)" -eq 1 ] && [ "$(echo "$L" | wc -l)" -eq 1 ] || { echo "ожидалось по одному пакету"; exit 1; }
           APK=./staging_dir/host/bin/apk
           "$APK" adbdump "$K" > ../out/kmod-meta.txt; cat ../out/kmod-meta.txt
           "$APK" adbdump "$T" > ../out/tools-meta.txt; cat ../out/tools-meta.txt
+          "$APK" adbdump "$L" > ../out/luci-meta.txt; cat ../out/luci-meta.txt
+          grep -Eqx " *arch: *noarch" ../out/luci-meta.txt || { echo "luci: архитектура не noarch"; exit 1; }
+          mkdir z && "$APK" extract --allow-untrusted --destination z "$L"
+          for f in www/luci-static/resources/protocol/amneziawg.js www/luci-static/resources/view/amneziawg/status.js usr/share/rpcd/ucode/luci.amneziawg usr/share/rpcd/acl.d/luci-amneziawg.json; do
+            [ -f "z/$f" ] || { echo "в пакете LuCI нет /$f"; exit 1; }
+          done
+          ( cd z && find . -type f | sort ) > ../out/luci-files.txt; cat ../out/luci-files.txt
           KRE="${EXPECT_KERNEL//./\\.}"
           # точные строки метаданных (-x): зависимость от ядра, архитектура, версии
           grep -Eqx " *- kernel=${KRE}~${EXPECT_KHASH}-r[0-9]+" ../out/kmod-meta.txt || { echo "kmod: зависимость от ядра не ${EXPECT_KERNEL}~${EXPECT_KHASH}"; exit 1; }
@@ -196,4 +205,4 @@ jobs:
           TAG="awg-${KMOD_VER}-owrt-${OWRT_VER}-run${GITHUB_RUN_ID}"
           cd out
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file BUILDINFO.txt \
-            *.apk SHA256SUMS BUILDINFO.txt kmod-meta.txt tools-meta.txt tools-files.txt ko-file.txt ko-vermagic.txt ko-sha256.txt awg-file.txt tools-versions.txt feeds.conf.default feeds-revs.txt
+            *.apk SHA256SUMS BUILDINFO.txt kmod-meta.txt tools-meta.txt tools-files.txt luci-meta.txt luci-files.txt ko-file.txt ko-vermagic.txt ko-sha256.txt awg-file.txt tools-versions.txt feeds.conf.default feeds-revs.txt
